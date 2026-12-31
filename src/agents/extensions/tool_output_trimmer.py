@@ -183,6 +183,10 @@ class ToolOutputTrimmer:
                     )
                 elif item_type == "tool_search_output":
                     trimmed_item, saved_chars = self._trim_tool_search_output(item_dict)
+                elif item_type == "custom_tool_call_output":
+                    trimmed_item, saved_chars = self._trim_function_call_output(
+                        item_dict, tool_names
+                    )
 
                 if trimmed_item is not None:
                     new_items.append(trimmed_item)
@@ -220,7 +224,7 @@ class ToolOutputTrimmer:
         return 0
 
     def _build_call_id_to_names(self, items: list[Any]) -> dict[str, tuple[str, ...]]:
-        """Build a mapping from function call_id to candidate tool names."""
+        """Build a mapping from tool call_id to candidate tool names."""
         mapping: dict[str, tuple[str, ...]] = {}
         for item in items:
             if isinstance(item, dict) and item.get("type") == "function_call":
@@ -238,6 +242,11 @@ class ToolOutputTrimmer:
                 call_id = item.get("call_id") or item.get("id")
                 if call_id:
                     mapping[str(call_id)] = ("tool_search",)
+            elif isinstance(item, dict) and item.get("type") == "custom_tool_call":
+                call_id = item.get("call_id")
+                name = item.get("name")
+                if call_id and isinstance(name, str) and name:
+                    mapping[str(call_id)] = (name,)
         return mapping
 
     def _trim_function_call_output(
