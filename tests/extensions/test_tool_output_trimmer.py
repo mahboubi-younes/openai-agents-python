@@ -41,6 +41,12 @@ def _func_output(call_id: str, output: Any) -> dict[str, Any]:
     return {"type": "function_call_output", "call_id": call_id, "output": output}
 
 
+def _custom_call(call_id: str, name: str) -> dict[str, Any]:
+    return {
+        "type": "custom_tool_call", "call_id": call_id, "name": name, "input": "{}"
+    }
+
+
 def _make_data(items: list[Any]) -> CallModelData[Any]:
     model_data = ModelInputData(input=items, instructions="You are helpful.")
     return CallModelData(model_data=model_data, agent=MagicMock(), context=None)
@@ -205,6 +211,72 @@ class TestTrimming:
         assert "search" in trimmed
         assert "1000 chars" in trimmed
         assert len(trimmed) < len(large)
+
+    def test_trims_custom_tool_call_output_string_with_allowlist(self) -> None:
+        """Custom tool output strings are trimmed when their tool is allowlisted."""
+        large = "x" * 5000
+        items = [
+            _user("q1"),
+            _custom_call("c1", "run_code"),
+            {"type": "custom_tool_call_output", "call_id": "c1", "output": large},
+            _custom_call("c2", "leave_alone"),
+            {"type": "custom_tool_call_output", "call_id": "c2", "output": large},
+            _assistant("a1"),
+            _user("q2"),
+            _assistant("a2"),
+            _user("q3"),
+            _assistant("a3"),
+        ]
+
+        result = ToolOutputTrimmer(trimmable_tools={"run_code"})(_make_data(items))
+
+        assert "[Trimmed: run_code output" in result.input[2]["output"]
+        assert result.input[4]["output"] == large
+
+    def test_trims_custom_tool_call_output_structured(self) -> None:
+        """Custom tool output lists use the structured function-output trimming path."""
+        large = [{"type": "input_text", "text": "x" * 5000}]
+        items = [
+            _user("q1"),
+            _custom_call("c1", "run_code"),
+            {"type": "custom_tool_call_output", "call_id": "c1", "output": large},
+            _assistant("a1"),
+            _user("q2"),
+            _assistant("a2"),
+            _user("q3"),
+            _assistant("a3"),
+        ]
+
+        result = ToolOutputTrimmer()(_make_data(items))
+
+        assert isinstance(result.input[2]["output"], str)
+        assert result.input[2]["output"].startswith("[Trimmed:")
+        assert len(result.input[2]["output"]) <= ToolOutputTrimmer().max_output_chars
+
+    def test_custom_tool_outputs_respect_recent_turns_without_mutating_input(self) -> None:
+        """Old custom outputs are copied while recent custom outputs remain untouched."""
+        old_output = "x" * 5000
+        recent_output = [{"type": "input_text", "text": "y" * 5000}]
+        items = [
+            _user("q1"),
+            _custom_call("c1", "run_code"),
+            {"type": "custom_tool_call_output", "call_id": "c1", "output": old_output},
+            _assistant("a1"),
+            _user("q2"),
+            _custom_call("c2", "run_code"),
+            {"type": "custom_tool_call_output", "call_id": "c2", "output": recent_output},
+            _assistant("a2"),
+            _user("q3"),
+            _assistant("a3"),
+        ]
+        original = copy.deepcopy(items)
+
+        result = ToolOutputTrimmer()(_make_data(items))
+
+        assert "[Trimmed:" in result.input[2]["output"]
+        assert result.input[6]["output"] == recent_output
+        assert items == original
+        assert result.input is not items
 
     def test_preserves_small_old_output(self) -> None:
         """Small outputs should never be trimmed."""
